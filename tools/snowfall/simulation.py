@@ -18,6 +18,7 @@ from scipy.constants import speed_of_light as c     # in m/s
 
 import numpy as np
 import multiprocessing as mp
+import multiprocessing.pool
 import tools.snowfall.geometry as g
 
 from tools.wet_ground.planes import calculate_plane
@@ -332,6 +333,16 @@ def get_occlusions(beam_angles: np.ndarray, ranges_orig: np.ndarray, root_path: 
     all_particle_ranges = np.linalg.norm([x, y], axis=0)                                                        # (N,)
     all_beam_limits_a, all_beam_limits_b = g.angles_to_lines(beam_angles)                                       # (M, 2)
 
+    # These values do not depend on the beam, so calculate them once and not for every beam.
+    all_particle_angles = np.arctan2(y, x)                                                                      # (N,)
+    all_particle_angles[all_particle_angles < 0] = all_particle_angles[all_particle_angles < 0] + 2 * PI
+    all_tangents_a, all_tangents_b = g.tangents_from_origin(all_particles)                                      # (N, 2)
+
+    # Only particles close to the direction of a beam can touch it. Seen from the origin, a particle covers
+    # arcsin(radius / range) on each side of its center. The small margin is for rounding errors only.
+    half_angles = np.arcsin(np.clip(all_particles[:, 2] / all_particle_ranges, 0, 1)) \
+                  + np.radians(beam_divergence) / 2 + 1e-6                                                      # (N,)
+
     occlusion_list = []
 
     # Main loop over beams.
@@ -342,16 +353,18 @@ def get_occlusions(beam_angles: np.ndarray, ranges_orig: np.ndarray, root_path: 
         right_angle = beam_angles[i, 0]
         left_angle = beam_angles[i, 1]
 
-        in_range = np.where(all_particle_ranges < current_range)
+        beam_center = right_angle + ((left_angle - right_angle) % (2 * PI)) / 2
+        angle_to_beam = np.abs((all_particle_angles - beam_center + PI) % (2 * PI) - PI)                        # (N,)
+
+        in_range = np.where(np.logical_and(all_particle_ranges < current_range, angle_to_beam <= half_angles))
 
         particles = all_particles[in_range]                                                                     # (K, 3)
 
-        x, y, particle_radii = particles[:, 0], particles[:, 1], particles[:, 2]
+        particle_radii = particles[:, 2]                                                                        # (K,)
 
-        particle_angles = np.arctan2(y, x)                                                                      # (K,)
-        particle_angles[particle_angles < 0] = particle_angles[particle_angles < 0] + 2 * PI
+        particle_angles = all_particle_angles[in_range]                                                         # (K,)
 
-        tangents_a, tangents_b = g.tangents_from_origin(particles)                                              # (K, 2)
+        tangents_a, tangents_b = all_tangents_a[in_range], all_tangents_b[in_range]                             # (K, 2)
 
         ################################################################################################################
         # Determine whether centers of the particles lie inside the current beam,
